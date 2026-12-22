@@ -301,6 +301,25 @@ function build_clang() {
 # Set up environment variables for building with GCC,
 # including the path to the toolchain.
 function build_gcc() {
+	# Devices that set DEVICE_CROSS_COMPILE use that installed cross compiler
+	# (or a CROSS_COMPILE exported by the user) instead of a downloaded one
+	if is_set "${DEVICE_CROSS_COMPILE}"; then
+		export CROSS_COMPILE="${CROSS_COMPILE:-${DEVICE_CROSS_COMPILE}}"
+		if ! command -v "${CROSS_COMPILE}gcc" &>/dev/null; then
+			exit_with_error "${CROSS_COMPILE}gcc not found, install the cross compiler!"
+		fi
+
+		print "----------------------------------------------------------------"
+		print "Using System GCC: ${CROSS_COMPILE}gcc"
+		print "----------------------------------------------------------------"
+
+		kernel_args="ARCH=${DEVICE_ARCH} \
+			O=${OUT_DIR} \
+			-j$(nproc --all)"
+		export kernel_args
+		return 0
+	fi
+
 	# Check if GLIBC version is greater than 2.33
 	if new_system_glibc; then
 		if [[ ! -d "${GCC64_DIR}" ]]; then
