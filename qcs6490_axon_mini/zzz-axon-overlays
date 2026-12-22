@@ -1,0 +1,51 @@
+#!/bin/sh
+# Installed by linux-image-*-axon-mini as /etc/kernel/postinst.d/zzz-axon-overlays-<release>
+# Runs after zz-systemd-boot: copies the board DTB and disabled overlays to the
+# ESP and writes a single systemd-boot entry for the installed kernel.
+set -e
+version="$1"
+esp=/boot/efi
+dtb=qcs6490-vicharak-axon-mini.dtb
+src="/usr/lib/linux-image-$version/overlays"
+dst="$esp/debian/$version/overlays-$version"
+
+[ -n "$version" ] || exit 0
+[ -d "$esp/loader" ] || exit 0
+
+mkdir -p "$esp/loader/entries" "$esp/debian/$version"
+
+dtb_src="/usr/lib/linux-image-$version/qcom/$dtb"
+if [ -f "$dtb_src" ]; then
+	cp -f "$dtb_src" "$esp/debian/$version/$dtb"
+fi
+
+# Only replace ESP overlays when the package ships *.dtbo.disabled
+if [ -d "$src" ] && ls "$src"/*.dtbo.disabled >/dev/null 2>&1; then
+	mkdir -p "$dst"
+	rm -f "$dst"/*.dtbo "$dst"/*.dtbo.disabled "$dst"/managed.list
+	for f in "$src"/*.dtbo.disabled; do
+		[ -e "$f" ] || continue
+		cp -f "$f" "$dst"/
+	done
+fi
+
+# Overlays are enabled by hand on the board; never auto-apply them
+for conf in "$esp/loader/entries"/*.conf; do
+	[ -f "$conf" ] || continue
+	sed -i '/^devicetree-overlay/d;/^fdtoverlays/d' "$conf"
+done
+
+opts=$(grep -h '^options ' "$esp/loader/entries"/*.conf 2>/dev/null | head -1 || true)
+[ -n "$opts" ] || opts="options rootwait rw console=ttyMSM0,115200n8"
+
+cat >"$esp/loader/entries/${version}.conf" <<ENTRY
+title      Axon Mini $version
+version    $version
+linux      /debian/$version/linux
+initrd     /debian/$version/initrd.img-$version
+devicetree /debian/$version/$dtb
+$opts
+ENTRY
+
+rm -f "$esp/loader/entries/debian-${version}.conf"
+printf 'default %s.conf\ntimeout 3\n' "$version" >"$esp/loader/loader.conf"
