@@ -301,6 +301,25 @@ function build_clang() {
 # Set up environment variables for building with GCC,
 # including the path to the toolchain.
 function build_gcc() {
+	# Devices that set DEVICE_CROSS_COMPILE use that installed cross compiler
+	# (or a CROSS_COMPILE exported by the user) instead of a downloaded one
+	if is_set "${DEVICE_CROSS_COMPILE}"; then
+		export CROSS_COMPILE="${CROSS_COMPILE:-${DEVICE_CROSS_COMPILE}}"
+		if ! command -v "${CROSS_COMPILE}gcc" &>/dev/null; then
+			exit_with_error "${CROSS_COMPILE}gcc not found, install the cross compiler!"
+		fi
+
+		print "----------------------------------------------------------------"
+		print "Using System GCC: ${CROSS_COMPILE}gcc"
+		print "----------------------------------------------------------------"
+
+		kernel_args="ARCH=${DEVICE_ARCH} \
+			O=${OUT_DIR} \
+			-j$(nproc --all)"
+		export kernel_args
+		return 0
+	fi
+
 	# Check if GLIBC version is greater than 2.33
 	if new_system_glibc; then
 		if [[ ! -d "${GCC64_DIR}" ]]; then
@@ -437,6 +456,37 @@ function build_kernel_deb_package() {
 	else
 		exit_with_error "Deb package build failed!"
 	fi
+
+	if is_set "${DEVICE_POST_KERNELDEB}"; then
+		run_post_kerneldeb "${build_id}"
+	fi
+}
+
+# Run the device specific DEVICE_POST_KERNELDEB script (relative to the
+# scripts directory) on the built linux-image deb, e.g. to add boot hooks
+# or files the device's root filesystem expects from the kernel package.
+function run_post_kerneldeb() {
+	local build_id=${1}
+	local post_script="${SCRIPT_DIR}/${DEVICE_POST_KERNELDEB}"
+	local deb_arch
+
+	if [[ ! -f "${post_script}" ]]; then
+		exit_with_error "${DEVICE_POST_KERNELDEB} not found!"
+	fi
+
+	KERNEL_RELEASE=$(cat "${OUT_DIR}"/include/config/kernel.release)
+	deb_arch=$(cat "${OUT_DIR}"/debian/arch)
+	KERNEL_IMAGE_DEB="${OUT_DIR}/linux-image-${KERNEL_RELEASE}_${build_id}_${deb_arch}.deb"
+
+	if [[ ! -f "${KERNEL_IMAGE_DEB}" ]]; then
+		exit_with_error "${KERNEL_IMAGE_DEB} not found!"
+	fi
+
+	print "----------------------------------------------------------------"
+	print "Running ${DEVICE_POST_KERNELDEB}"
+	print "----------------------------------------------------------------"
+	# shellcheck disable=SC1090
+	(source "${post_script}")
 }
 
 # Build device tree blobs (dtbs) for the kernel.

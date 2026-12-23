@@ -1,0 +1,73 @@
+# shellcheck shell=bash
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Suraj Sonawane
+# Copyright (C) 2026 Vicharak Computers Pvt. Ltd.
+#
+# Axon Mini post-processing of the bindeb-pkg linux-image deb.
+# Sourced by run_post_kerneldeb() with KERNEL_RELEASE and KERNEL_IMAGE_DEB set.
+#
+# The shipped Axon Mini image installs kernels through systemd-boot and expects
+# the package to carry:
+#   - the board DTB in /usr/lib/linux-image-<release>/qcom/
+#   - overlays as *.dtbo.disabled in /usr/lib/linux-image-<release>/overlays/
+#   - /etc/kernel/postinst.d/zzz-axon-overlays-<release> (ESP copy + loader entry)
+#
+# Overlay source: AXON_MINI_OVERLAY_DIR, else ${DEVICE_DTB_DIR}/overlays.
+# Both *.dtbo and *.dtbo.disabled are accepted and shipped as *.dtbo.disabled.
+
+board_dir="${SCRIPT_DIR}/qcs6490_axon_mini"
+overlay_src="${AXON_MINI_OVERLAY_DIR:-${DEVICE_DTB_DIR}/overlays}"
+work_dir=$(mktemp -d)
+lib_dir="${work_dir}/usr/lib/linux-image-${KERNEL_RELEASE}"
+hook="etc/kernel/postinst.d/zzz-axon-overlays-${KERNEL_RELEASE}"
+
+dpkg-deb -R "${KERNEL_IMAGE_DEB}" "${work_dir}"
+
+# 90-loaderentry.install on the board fails the install without the board DTB
+if [[ ! -f "${lib_dir}/qcom/${DEVICE_DTB_FILE}.dtb" ]]; then
+	mkdir -p "${lib_dir}/qcom"
+	cp "${DEVICE_DTB_DIR}/${DEVICE_DTB_FILE}.dtb" "${lib_dir}/qcom/"
+fi
+
+# Plain *.dtbo in overlays/ gets auto-applied on the board and can break boot
+mkdir -p "${lib_dir}/overlays"
+shopt -s nullglob
+for dtbo in "${overlay_src}"/*.dtbo "${overlay_src}"/*.dtbo.disabled; do
+	cp "${dtbo}" "${lib_dir}/overlays/$(basename "${dtbo}" .disabled).disabled"
+done
+overlays=("${lib_dir}"/overlays/*.dtbo.disabled)
+plain=("${lib_dir}"/overlays/*.dtbo)
+shopt -u nullglob
+
+if [[ ${#overlays[@]} -eq 0 ]]; then
+	print "No overlays found in ${overlay_src}, shipping none"
+	rmdir "${lib_dir}/overlays"
+fi
+
+install -D -m 0755 "${board_dir}/zzz-axon-overlays" "${work_dir}/${hook}"
+
+(
+	cd "${work_dir}"
+	find . -type f ! -path './DEBIAN/*' -printf '%P\0' | sort -z |
+		xargs -0 md5sum >DEBIAN/md5sums
+)
+sed -i "s/^Installed-Size:.*/Installed-Size: $(du -sk --exclude=DEBIAN "${work_dir}" | cut -f1)/" \
+	"${work_dir}"/DEBIAN/control
+
+dpkg-deb --root-owner-group -Zxz -b "${work_dir}" "${KERNEL_IMAGE_DEB}" >/dev/null
+
+if [[ ${#plain[@]} -ne 0 ]]; then
+	exit_with_error "plain .dtbo in managed overlays/: ${plain[*]}"
+fi
+if [[ "$(file -b "${work_dir}/boot/vmlinuz-${KERNEL_RELEASE}")" != *PE32+* ]]; then
+	exit_with_error "vmlinuz-${KERNEL_RELEASE} is not PE32+ (enable CONFIG_EFI_ZBOOT)"
+fi
+
+print "----------------------------------------------------------------"
+print "Axon Mini deb: $(basename "${KERNEL_IMAGE_DEB}")"
+print "DTB: qcom/${DEVICE_DTB_FILE}.dtb"
+print "Overlays (.dtbo.disabled): ${#overlays[@]}"
+print "Hook: /${hook}"
+print "----------------------------------------------------------------"
+
+delete_dir "${work_dir}"
